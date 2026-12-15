@@ -88,4 +88,49 @@ describe("BitbucketProvider", () => {
     expect(page.items[0]?.provider).toBe("bitbucket");
     expect(page.items[0]?.visibility).toBe("public");
   });
+
+  test("BOFF-17639: rejects cross-origin, non-HTTPS, and malformed pagination cursors before attaching credentials", async () => {
+    const fetchedUrls: string[] = [];
+    restore = setupMockFetch((url) => {
+      fetchedUrls.push(url);
+      return {
+        body: {
+          values: [],
+          next: "https://api.bitbucket.org/2.0/repositories/vignesh?page=2",
+        },
+      };
+    });
+    const p = new BitbucketProvider(stubHost);
+    await p.saveCredentials({ kind: "pat", token: "vignesh:synth-secret" });
+
+    // Legitimate opaque cursor round-trip works and never exposes raw URL.
+    const page1 = await p.listRepos({ org: "vignesh" });
+    expect(page1.nextCursor).toBeDefined();
+    expect(page1.nextCursor?.startsWith("v1.")).toBe(true);
+    expect(page1.nextCursor).not.toContain("https://");
+
+    fetchedUrls.length = 0;
+    await p.listRepos({ cursor: page1.nextCursor });
+    expect(fetchedUrls).toEqual([
+      "https://api.bitbucket.org/2.0/repositories/vignesh?page=2",
+    ]);
+
+    // Malicious cursors MUST be rejected BEFORE fetch() is invoked.
+    fetchedUrls.length = 0;
+    const tamperedOpaque =
+      "v1." +
+      Buffer.from("https://evil.example/steal", "utf-8").toString("base64url");
+    for (const badCursor of [
+      "https://evil.example/steal",
+      "http://api.bitbucket.org/2.0/repositories/vignesh?page=2",
+      "//evil.example/steal",
+      "https://api.bitbucket.org@evil.example/2.0/repositories",
+      "https://api.bitbucket.org/other-path",
+      "file:///etc/passwd",
+      tamperedOpaque,
+    ]) {
+      await expect(p.listRepos({ cursor: badCursor })).rejects.toThrow();
+    }
+    expect(fetchedUrls).toHaveLength(0);
+  });
 });
