@@ -11,6 +11,12 @@ import type { HostServices } from "@vibecontrols/plugin-sdk/contract";
 import { BoundLogger } from "@vibecontrols/plugin-sdk";
 
 import {
+  encodeOpaqueCursor,
+  resolvePaginationCursor,
+  resolveSafeProviderUrl,
+} from "./pagination.js";
+
+import {
   GitOpsError,
   type AuthInput,
   type AuthValidation,
@@ -160,7 +166,7 @@ export class BitbucketProvider implements GitOpsProvider {
   }
 
   private async rest<T>(path: string): Promise<T> {
-    const url = path.startsWith("http") ? path : `${this.apiBase}${path}`;
+    const url = resolveSafeProviderUrl(this.apiBase, path);
     const res = await fetch(url, { headers: this.headers() });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -329,15 +335,15 @@ export class BitbucketProvider implements GitOpsProvider {
     cursor?: string;
   }): Promise<RepoPage> {
     const limit = Math.max(1, Math.min(opts.limit ?? 30, 100));
-    const path =
-      opts.cursor ??
-      (opts.org
+    const path = opts.cursor
+      ? resolvePaginationCursor(this.apiBase, opts.cursor)
+      : opts.org
         ? `/repositories/${encodeURIComponent(opts.org)}?pagelen=${limit}&sort=-updated_on`
-        : `/repositories?role=member&pagelen=${limit}&sort=-updated_on`);
+        : `/repositories?role=member&pagelen=${limit}&sort=-updated_on`;
     const data = await this.rest<BbPaged<BbRepo>>(path);
     return {
       items: data.values.map((r) => this.mapRepo(r)),
-      nextCursor: data.next,
+      nextCursor: encodeOpaqueCursor(this.apiBase, data.next),
     };
   }
 
